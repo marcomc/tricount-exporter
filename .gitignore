@@ -18,3 +18,4 @@ Attachments */
 .installer/
 config.apps-script.local.json
 client_secret_*.apps.googleusercontent.com.json
+config.cloud-run.local.json

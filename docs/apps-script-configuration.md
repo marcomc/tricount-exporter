@@ -26,7 +26,7 @@ The installer creates the ignored `config.apps-script.local.json` from
 | `drive_output_folder_url` | Optional Drive folder URL used instead of the default root. |
 | `processed_label_name` | Gmail label applied after a successful export. |
 | `archive_processed_threads` | Archive a labeled successful thread without marking it read. |
-| `notification_email` | Optional success-notification recipient. Blank leaves notifications unsent without affecting exports. |
+| `notification_email` | Recipient for failure alerts and optional success notifications. Blank leaves notifications unsent. |
 | `send_success_notification` | Send confirmation emails after successful exports. |
 
 ## Script Properties
@@ -35,13 +35,13 @@ The installer creates the ignored `config.apps-script.local.json` from
 | --- | --- |
 | `AUTOMATION_CONFIG_JSON` | Validated installer configuration. |
 | `DRIVE_ROOT_FOLDER_ID` | Private Drive export root. |
-| `TRICOUNT_PUBLIC_KEY_PEM` | Public installation key used by the Tricount session handshake. |
+| `CLOUD_RUN_CONFIG` | Private service URL and caller service account email. |
 | `PROCESSED_RECORDS_MANIFEST_JSON` | Active idempotency-state shard list. |
 | `PROCESSED_RECORDS_V2_<bank>_<index>` | Bounded shards of hashed Gmail-message/key records. |
 | `PROCESSED_RECORDS_JSON` | Legacy idempotency state, migrated on the next run. |
 | `INSTALLER_COMPLETED_AT` | Installation timestamp. |
 
-`TRICOUNT_PUBLIC_KEY_PEM` is not a secret. No Tricount credential, Gmail
+The Cloud Run configuration contains no secret. No Tricount credential, Gmail
 content, OAuth token, or private RSA key is stored in Script Properties.
 Processed-record identifiers are SHA-256 hashes. Each shard stays below the
 Apps Script per-property value limit, and only the newest 1,000 records are
@@ -74,7 +74,11 @@ available through its label or All Mail.
 Success notifications require an explicit `notification_email`. A blank value
 is recorded as `not-sent:no-recipient` and does not affect export success,
 processed-label application, or thread archival. Set
-`send_success_notification` to `false` to disable notification attempts.
+`send_success_notification` to `false` to disable success notifications.
+Failure alerts use the same recipient and remain enabled when it is configured.
+Identical failures are reported once until the failure set changes or clears.
+The installer account authorizes access to Google services. The recipient
+must be configured explicitly, and can be the same account.
 
 ## Output root
 
@@ -100,7 +104,7 @@ Tricount-Exporter/
     transactions-example-trip.json
     tricount-info.json
     Attachments Example-trip/
-      receipt_1.jpg
+      receipt_<url-sha256>.jpg
 ```
 
 The export directory is title-based. If the same sanitized title belongs to a
@@ -109,3 +113,7 @@ records the source message ID and attachment failures without copying email
 contents. The CSV audit contains one row for every new successful export and
 every failed export attempt, with the Tricount URL, destination folder URL, and
 source Gmail message URL. Idempotent skips do not create duplicate rows.
+
+Receipt filenames use a SHA-256 digest of the attachment URL so changes in
+attachment order cannot replace a different receipt. Existing numbered files
+are preserved. A changed URL can produce an additional file for the same receipt.

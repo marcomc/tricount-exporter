@@ -266,18 +266,30 @@ computer after installation: it checks Gmail every 12 hours by default for
 Tricount invitations, downloads the raw registry JSON and attachments, then
 writes title-based export folders and an audit CSV to Google Drive. Successful
 messages receive a configurable label, are archived without being marked read,
-and trigger a confirmation email.
+and trigger a confirmation email when a notification recipient is configured.
+Failed exports also trigger an alert to that recipient. Repeated identical
+failures are grouped and suppressed until the failure set changes or clears.
+
+Apps Script calls a private Cloud Run service for registry reads. Cloud Run
+reuses the Python client used by the local CLI. This avoids the URL Fetch
+service's fixed Google user agent, which Tricount rejected in the live test.
+
+Deploy Cloud Run in the linked Google Cloud project before installing or
+updating Apps Script. Billing must be enabled for that project. The deployment
+script grants the script owner permission to obtain a short-lived identity
+token for a dedicated caller service account.
+
+See the [Cloud Run deployment guide](docs/cloud-run.md) for prerequisites,
+deployment and verification. Then run
 
 ```bash
 make apps-script-check
 make apps-script-install
 ```
 
-This is a separate cloud-only implementation because Python cannot run in Apps
-Script. The first setup uses a private Google Desktop OAuth client, creates the
-standalone script and its Drive folder, and configures the 12-hour trigger. It
-does not print or retain a Tricount API key. See the [installation guide]
-(docs/apps-script-installation.md), [configuration reference]
+The installer uses the private Desktop OAuth client for the linked project.
+Google may require renewed consent for the IAM scope. See the [installation
+guide](docs/apps-script-installation.md), [configuration reference]
 (docs/apps-script-configuration.md), and [operations guide]
 (docs/apps-script-operations.md).
 

@@ -15,21 +15,26 @@
 ```mermaid
 flowchart LR
   gmail["Gmail invitation"] --> trigger["12-hour Apps Script trigger"]
-  trigger --> api["Tricount public-link API"]
-  api --> drive["Drive: Tricount-Exporter"]
+  trigger --> api["Private Cloud Run service"]
+  api --> tricount["Tricount public-link API"]
+  trigger --> drive["Drive: Tricount-Exporter"]
   drive --> json["Raw JSON + metadata"]
   drive --> receipts["Attachments"]
 ```
 
 The installer creates a standalone Apps Script project named
 `Tricount-Exporter`, a private Drive root of the same name, Script Properties,
-and one 12-hour installable trigger. It creates a temporary local 2048-bit RSA
-keypair, stores only its public PEM in Script Properties, and removes the
-private file before the installer returns.
+and one 12-hour installable trigger. It stores the Cloud Run URL and caller
+service account in Script Properties. Before pushing source, the installer also
+embeds those two non-secret values in its private source copy. Existing triggers
+can therefore use Cloud Run if an upgrade reaches the source push but bootstrap
+fails. Rerun the installer to complete configuration and trigger reconciliation.
+The checked-in source contains no deployment values.
 
 ## Prerequisites
 
-- Node.js, `npx`, `jq`, and OpenSSL.
+- Node.js, `npx`, and `jq`.
+- A deployed [Cloud Run service](cloud-run.md) and its generated local configuration.
 - A Google account already authorized for `clasp` with access to the Gmail
   mailbox and Drive that should own the exports.
 - A private Desktop OAuth client for the Google Cloud project linked to this
@@ -98,10 +103,15 @@ TRICOUNT_EXPORTER_OAUTH_CLIENT_JSON=/secure/path/oauth-client.json \
   make apps-script-install
 ```
 
-Complete the Google browser consent. The installer stores the refresh token in
+Complete the Google browser consent, including the IAM scope used to obtain
+Cloud Run identity tokens. Reauthorize the private client if the scope was
+added after the previous consent. The installer stores the refresh token in
 ignored private state and uses it for later status, install, and uninstall
 commands. Keep the client JSON in Bitwarden or another secret store; it is not
 committed. The automation itself does not create a Tricount API key.
+
+See [Google OAuth verification](oauth-verification.md) for token lifetime and
+the procedure to request formal verification.
 
 ## Verification
 

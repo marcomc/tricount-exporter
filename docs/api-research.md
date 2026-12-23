@@ -5,6 +5,7 @@
 - [Scope](#scope)
 - [Current Authentication Flow](#current-authentication-flow)
 - [Observed Session Payload](#observed-session-payload)
+- [Client Compatibility Check](#client-compatibility-check)
 - [Registry Endpoints](#registry-endpoints)
 - [Findings For Account-Wide Discovery](#findings-for-account-wide-discovery)
 - [Mobile Capture Follow-up](#mobile-capture-follow-up)
@@ -46,11 +47,43 @@ https://api.tricount.bunq.com
 Headers currently used:
 
 ```text
-User-Agent: com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C
+User-Agent: com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C
 app-id: <generated uuid>
-X-Bunq-Client-Request-Id: 049bfcdf-6ae4-4cee-af7b-45da31ea85d0
+X-Bunq-Client-Request-Id: <generated uuid>
 X-Bunq-Client-Authentication: <session token>
 ```
+
+## Client Compatibility Check
+
+On 2026-12-23 the old client identification returned HTTP 422 with an app
+update message. The package name shown in the Play Store returned HTTP 422
+with an invalid client request message. The identification above returned
+HTTP 200 with a session token and user ID using both existing RSA formats.
+A public-link registry request also returned the expected registry shape.
+
+The identification was reported in the [community investigation](https://github.com/elrandar/tricount-api/issues/2).
+The provider can change accepted values. Repeat the handshake and registry
+checks when the server rejects the client again.
+
+The Apps Script deployment was also checked on 2026-12-23. Its requests
+returned HTTP 422 with an invalid client request message for three header
+capitalizations and with the header omitted. An echo request confirmed that
+the outgoing user agent was always the Google Apps Script identification,
+even when `getRequest` showed the custom header. `fetchAll` and an attempted
+`userAgent` option produced the same result.
+
+Google documents the [Apps Script identification](https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers)
+and the supported [URL Fetch parameters](https://developers.google.com/apps-script/reference/url-fetch/url-fetch-app).
+Other Google identifiers belong to separate products. Local requests using
+the Apps Script, Cloud Tasks, App Engine, and browser identifiers all returned
+HTTP 422. The accepted Android identification returned HTTP 200.
+Simulating an App Engine suffix on that identification also returned HTTP 422.
+This suffix check was a local HTTP request and does not establish the behavior
+of a deployed App Engine application.
+
+The CLI uses the accepted identification directly. Version 1.0 routes Apps Script
+registry reads through the shared Python client on Cloud Run. Cloud Run acceptance
+remains subject to a live deployment test.
 
 ## Observed Session Payload
 

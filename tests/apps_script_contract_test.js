@@ -36,8 +36,8 @@ assert.equal(installerConfig.send_success_notification, true);
 assert.match(gmailIntake, /host !== 'tricount\.com' && !host\.endsWith\('\.tricount\.com'\)/);
 assert.doesNotMatch(gmailIntake, /endsWith\('tricount\.com'\)\) \{/);
 assert.match(gmailIntake, /message\.getPlainBody\(\)/);
-assert.match(api, /session-registry-installation/);
-assert.match(api, /public_identifier_token/);
+assert.match(api, /generateIdToken/);
+assert.match(api, /\/v1\/registry/);
 assert.match(drive, /folder\.createFile\(name, content, 'application\/json'\)/);
 assert.match(importLog, /tricount-exporter-import-log\.csv/);
 assert.match(importLog, /gmail_message_url/);
@@ -61,6 +61,7 @@ assert.doesNotMatch(notifications, /Session\.getEffectiveUser/);
 assert.deepEqual(manifest.executionApi, { access: 'MYSELF' });
 assert.ok(manifest.oauthScopes.includes('https://mail.google.com/'));
 assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive'));
+assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/iam'));
 assert.ok(!manifest.oauthScopes.includes('https://www.googleapis.com/auth/cloud-platform'));
 assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/script.send_mail'));
 
@@ -117,7 +118,7 @@ vm.runInContext(api, exportSandbox);
 exportSandbox.fetchThreeCountRegistry_ = () => ({
   Response: [{ Registry: { title: 'Example Trip', all_registry_entry: [] } }]
 });
-exportSandbox.resolveThreeCountExportFolder_ = () => ({ getUrl: () => 'https://drive.google.com/example' });
+exportSandbox.resolveThreeCountExportFolder_ = () => ({ getId: () => 'example-folder', getUrl: () => 'https://drive.google.com/example' });
 exportSandbox.sanitizeThreeCountFileComponent_ = () => 'example-trip';
 exportSandbox.writeThreeCountJsonFile_ = (_folder, name, data) => {
   exportWrites.push({ name, data: JSON.parse(JSON.stringify(data)) });
@@ -164,6 +165,8 @@ const attachmentSandbox = vm.createContext({
   },
 });
 vm.runInContext(drive, attachmentSandbox);
+attachmentSandbox.getThreeCountProcessedRecordKey_ = (value) => require('node:crypto')
+  .createHash('sha256').update(value).digest('hex');
 attachmentSandbox.getOrCreateThreeCountChildFolder_ = () => {
   attachmentFolderResolutions += 1;
   return {};
@@ -208,11 +211,11 @@ assert.equal(firstShareAttachmentResult.downloaded, 0);
 assert.equal(firstShareAttachmentResult.failures.length, 1);
 assert.equal(secondShareAttachmentResult.downloaded, 0);
 assert.match(
-  secondShareAttachmentResult.failures[0].error,
-  /Attachment run limit reached/
+  secondShareAttachmentResult.pending[0],
+  /^receipt_[0-9a-f]{64}\.jpg$/
 );
 assert.equal(attachmentFolderResolutions, 1);
-assert.equal(attachmentFolderClears, 1);
+assert.equal(attachmentFolderClears, 0);
 
 function createThreeCountImportLogFile(name, content) {
   return {
@@ -340,4 +343,178 @@ assert.throws(
   /Google Drive folder URL/
 );
 
+const properties = new Map();
+const failureMessages = [];
+let mailFails = false;
+const failureSandbox = vm.createContext({
+  PropertiesService: {
+    getScriptProperties: () => ({
+      getProperty: (key) => properties.get(key),
+      setProperty: (key, value) => properties.set(key, value),
+      deleteProperty: (key) => properties.delete(key),
+    }),
+  },
+  MailApp: { sendEmail: (message) => {
+    if (mailFails) throw new Error('mail unavailable');
+    failureMessages.push(message);
+  } },
+  console: { warn: () => {} },
+  getThreeCountProcessedRecordKey_: (value) => require('node:crypto')
+    .createHash('sha256').update(value).digest('hex'),
+});
+vm.runInContext(configSource, failureSandbox);
+vm.runInContext(api, failureSandbox);
+vm.runInContext(notifications, failureSandbox);
+const failure = [{ recordId: 'example', error: 'HTTP 422 https://example.test/private' }];
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, {}), 'not-sent:no-recipient');
+const recipientConfig = { notification_email: 'owner@example.test' };
+mailFails = true;
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'not-sent');
+assert.equal(properties.size, 0);
+mailFails = false;
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'sent');
+assert.doesNotMatch(failureMessages[0].body, /https:\/\//);
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'already-sent');
+assert.equal(failureSandbox.sendThreeCountFailureNotification_([], recipientConfig), 'no-errors');
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'sent');
+
+let requests = [];
+failureSandbox.UrlFetchApp = { fetch: (url, options) => {
+  requests.push({ url, options });
+  return {
+    getResponseCode: () => 422,
+    getContentText: () => JSON.stringify({
+      Error: [{ error_description: 'Update required https://example.test/private' }],
+    }),
+  };
+} };
+failureSandbox.getThreeCountCloudRunConfig_ = () => ({
+  url: 'https://example.run.app',
+  callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+});
+failureSandbox.ScriptApp = { getOAuthToken: () => 'example-access-token' };
+assert.throws(() => failureSandbox.fetchThreeCountRegistry_('example-key'),
+  /obtain Cloud Run identity failed with HTTP 422/);
+assert.match(requests[0].url, /^https:\/\/iamcredentials\.googleapis\.com\//);
+assert.equal(requests[0].options.headers.Authorization, 'Bearer example-access-token');
+requests = [];
+failureSandbox.UrlFetchApp.fetch = (url, options) => {
+  requests.push({ url, options });
+  return {
+    getResponseCode: () => 200,
+    getContentText: () => JSON.stringify(url.includes('generateIdToken') ?
+      { token: 'example-id-token' } : { Response: [{ Registry: { title: 'Example' } }] })
+  };
+};
+const registry = failureSandbox.fetchThreeCountRegistry_('example-key');
+assert.equal(registry.Response[0].Registry.title, 'Example');
+assert.equal(requests[1].url, 'https://example.run.app/v1/registry');
+assert.equal(requests[1].options.headers.Authorization, 'Bearer example-id-token');
+assert.equal(JSON.parse(requests[1].options.payload).key, 'example-key');
+assert.throws(() => configSandbox.validateThreeCountCloudRunConfig_({
+  url: 'https://example.run.app.evil.test', callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+}), /Cloud Run URL/);
+assert.equal(configSandbox.validateThreeCountCloudRunConfig_({
+  url: 'https://example.run.app', callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+}).url, 'https://example.run.app');
+
 console.log('Apps Script contract tests passed.');
+
+{
+  const files = [];
+  const old = {
+    name: 'receipt_1.jpg', trashed: false,
+    setTrashed(value) { this.trashed = value; }
+  };
+  files.push(old);
+  const folder = {
+    getFilesByName: (name) => createThreeCountFileIterator(
+      files.filter((file) => file.name === name && !file.trashed)
+    ),
+    createFile: (blob) => {
+      const file = { name: blob.name, setTrashed(value) { this.trashed = value; } };
+      files.push(file);
+      return file;
+    }
+  };
+  let fail = true;
+  const sandbox = vm.createContext({
+    UrlFetchApp: { fetch: () => {
+      if (fail) throw new Error('download failed');
+      return { getResponseCode: () => 200, getBlob: () => ({
+        setName(name) { this.name = name; return this; }
+      }) };
+    } }
+  });
+  vm.runInContext(drive, sandbox);
+  sandbox.getThreeCountProcessedRecordKey_ = (value) => require('node:crypto')
+    .createHash('sha256').update(value).digest('hex');
+  sandbox.getOrCreateThreeCountChildFolder_ = () => folder;
+  const registry = { title: 'Trip', all_registry_entry: [{ RegistryEntry: {
+    attachment: [
+      { urls: [{ url: 'https://example.test/one.jpg' }] },
+      { urls: [{ url: 'https://example.test/two.jpg' }] }
+    ]
+  } }] };
+  const failedDownload = sandbox.downloadThreeCountAttachments_(registry, {}, { remaining: 1 });
+  assert.equal(failedDownload.failures.length, 1);
+  assert.equal(failedDownload.pending.length, 1);
+  assert.equal(old.trashed, false);
+  fail = false;
+  const partialDownload = sandbox.downloadThreeCountAttachments_(registry, {}, { remaining: 1 });
+  assert.equal(partialDownload.downloaded, 1);
+  assert.equal(old.trashed, false);
+  assert.equal(files.filter((file) => !file.trashed).length, 2);
+  assert.equal(partialDownload.pending.length, 1);
+  const resumed = sandbox.downloadThreeCountAttachments_(registry, {}, { remaining: 1 }, partialDownload.pending);
+  assert.equal(resumed.downloaded, 1);
+  assert.equal(resumed.pending, undefined);
+  const reordered = { ...registry, all_registry_entry: [{ RegistryEntry: {
+    attachment: registry.all_registry_entry[0].RegistryEntry.attachment.slice().reverse()
+  } }] };
+  assert.deepEqual(
+    Array.from(sandbox.collectThreeCountAttachmentDownloads_(reordered), (item) => item.name).reverse(),
+    Array.from(sandbox.collectThreeCountAttachmentDownloads_(registry), (item) => item.name)
+  );
+}
+
+{
+  const sandbox = vm.createContext({
+    UrlFetchApp: { fetch: () => ({
+      getResponseCode: () => 502,
+      getContentText: () => JSON.stringify({
+        error: 'tricount_upstream', stage: 'authenticate', reason: 'timeout',
+        upstream_status: null, secret: 'private'
+      })
+    }) }
+  });
+  vm.runInContext(api, sandbox);
+  assert.throws(() => sandbox.fetchThreeCountJson_('https://example.test', {}, 'fetch registry'),
+    /502\. authenticate: timeout/);
+}
+
+{
+  const os = require('node:os');
+  const { spawnSync } = require('node:child_process');
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tricount-migration-'));
+  try {
+    const source = path.join(temporary, 'Config.gs');
+    const config = path.join(temporary, 'cloud.json');
+    fs.writeFileSync(source, configSource);
+    fs.writeFileSync(config, JSON.stringify({
+      url: 'https://example.run.app',
+      callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+    }));
+    const result = spawnSync(process.execPath, [
+      path.join(projectRoot, 'scripts', 'prepare-cloud-run-fallback.js'), source, config
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const sandbox = vm.createContext({
+      PropertiesService: { getScriptProperties: () => ({ getProperty: () => null }) }
+    });
+    vm.runInContext(fs.readFileSync(source, 'utf8'), sandbox);
+    assert.equal(sandbox.getThreeCountCloudRunConfig_().url, 'https://example.run.app');
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}

@@ -23,8 +23,8 @@ The generated `.clasp.json` therefore never belongs in the repository.
    enabled.
 4. Create the remote standalone project if absent, then push its source.
 5. Create or update the owner-only execution deployment.
-6. Generate a temporary RSA keypair and bootstrap Script Properties, Drive, and
-   the 12-hour trigger through the remote script.
+6. Bootstrap Script Properties, Drive, and the 12-hour trigger through the
+   remote script using the previously deployed Cloud Run configuration.
 
 The execution deployment is for installer/status calls. The 12-hour installable
 trigger runs the Apps Script project head; it is not a versioned web service.

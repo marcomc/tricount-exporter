@@ -105,8 +105,10 @@ Rules:
 
 ## API Notes
 
+The shared API client is used by the CLI and the private Cloud Run adapter.
+Apps Script invokes the adapter using a short-lived IAM identity token.
 The implementation currently lives in
-[`src/tricount_exporter/cli.py`](src/tricount_exporter/cli.py).
+[`src/tricount_exporter/api.py`](src/tricount_exporter/api.py).
 
 Current API flow:
 
@@ -138,9 +140,9 @@ Known mobile-capture findings:
 
 Headers currently used by the client:
 
-- `User-Agent: com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C`
+- `User-Agent: com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C`
 - `app-id: <generated uuid>`
-- `X-Bunq-Client-Request-Id: 049bfcdf-6ae4-4cee-af7b-45da31ea85d0`
+- `X-Bunq-Client-Request-Id: <generated uuid>`
 - `X-Bunq-Client-Authentication: <session token>` after authentication
 
 Important assumptions in the parser:
@@ -239,6 +241,13 @@ Project-wide policy also requires:
 - Treat Gmail thread state as a transaction boundary: apply labels and archive
   only after every detected item is successful or already known, and restore
   each message's original unread state after archival when needed.
+- Keep optional notification resolution and delivery outside successful export
+  finalization. Require an explicit recipient, record notification outcomes,
+  contain notifier failures, and still label/archive the Gmail thread from the
+  completed export state; cover missing-recipient and notifier-failure paths.
+- Send a summary of failed exports to the configured recipient. Suppress
+  identical alerts after delivery and clear the stored fingerprint after a
+  healthy run. Exclude generated alerts from Gmail intake.
 - Validate installer configuration before any remote source push or other
   deploy-side effect, and keep requested OAuth scopes limited to direct use.
 - Model scheduled exports as one run-wide state machine: preserve durable raw

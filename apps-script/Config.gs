@@ -1,6 +1,8 @@
+// The installer supplies this non-secret fallback in its private source copy.
+const THREE_COUNT_DEPLOYMENT_CLOUD_RUN_FALLBACK = null;
+
 const THREE_COUNT_CONFIG = Object.freeze({
-  APP_VERSION: '0.3.1',
-  API_BASE_URL: 'https://api.tricount.bunq.com',
+  APP_VERSION: '1.0.0',
   DAILY_HANDLER: 'runDailyThreeCountExporter',
   DEFAULT_MAX_SHARE_URLS_PER_RUN: 100,
   MAX_RUNTIME_MS: 280000,
@@ -11,7 +13,8 @@ const THREE_COUNT_CONFIG = Object.freeze({
     PROCESSED_RECORDS_MANIFEST_JSON: 'PROCESSED_RECORDS_MANIFEST_JSON',
     PROCESSED_RECORDS_JSON: 'PROCESSED_RECORDS_JSON',
     PROCESSED_RECORDS_SHARD_PREFIX: 'PROCESSED_RECORDS_V2_',
-    TRICOUNT_PUBLIC_KEY_PEM: 'TRICOUNT_PUBLIC_KEY_PEM'
+    LAST_FAILURE_NOTIFICATION: 'LAST_FAILURE_NOTIFICATION',
+    CLOUD_RUN_CONFIG: 'CLOUD_RUN_CONFIG'
   })
 });
 
@@ -22,7 +25,7 @@ function getThreeCountSetupStatus() {
     applicationVersion: THREE_COUNT_CONFIG.APP_VERSION,
     configured: Boolean(properties.getProperty(THREE_COUNT_CONFIG.PROPERTY_KEYS.AUTOMATION_CONFIG_JSON)),
     driveRootConfigured: Boolean(properties.getProperty(THREE_COUNT_CONFIG.PROPERTY_KEYS.DRIVE_ROOT_FOLDER_ID)),
-    publicKeyConfigured: Boolean(properties.getProperty(THREE_COUNT_CONFIG.PROPERTY_KEYS.TRICOUNT_PUBLIC_KEY_PEM)),
+    cloudRunConfigured: Boolean(properties.getProperty(THREE_COUNT_CONFIG.PROPERTY_KEYS.CLOUD_RUN_CONFIG)),
     triggerCounts: triggerStatus.triggerCounts,
     missingTriggerHandlers: triggerStatus.missingTriggerHandlers,
     duplicateTriggerHandlers: triggerStatus.duplicateTriggerHandlers
@@ -107,18 +110,28 @@ function getThreeCountRootFolder_() {
   return DriveApp.getFolderById(folderId);
 }
 
-function getThreeCountPublicKey_() {
-  const publicKey = PropertiesService.getScriptProperties().getProperty(
-    THREE_COUNT_CONFIG.PROPERTY_KEYS.TRICOUNT_PUBLIC_KEY_PEM
-  );
-  if (!publicKey || publicKey.indexOf('BEGIN PUBLIC KEY') < 0) {
-    throw new Error('TRICOUNT_PUBLIC_KEY_PEM is not configured.');
+function validateThreeCountCloudRunConfig_(config) {
+  if (!config || typeof config !== 'object' ||
+    !/^https:\/\/[a-z0-9][a-z0-9.-]*\.run\.app$/.test(String(config.url || '')) ||
+    !/^[a-z][a-z0-9-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com$/
+      .test(String(config.callerServiceAccount || ''))) {
+    throw new Error('A Cloud Run URL and caller service account are required.');
   }
-  return publicKey;
+  return config;
+}
+
+function getThreeCountCloudRunConfig_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(
+    THREE_COUNT_CONFIG.PROPERTY_KEYS.CLOUD_RUN_CONFIG
+  );
+  if (!raw) {
+    return validateThreeCountCloudRunConfig_(THREE_COUNT_DEPLOYMENT_CLOUD_RUN_FALLBACK);
+  }
+  return validateThreeCountCloudRunConfig_(JSON.parse(raw));
 }
 
 function assertThreeCountConfiguration_() {
   getThreeCountConfig_();
   getThreeCountRootFolder_();
-  getThreeCountPublicKey_();
+  getThreeCountCloudRunConfig_();
 }
