@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from tricount_exporter import service
 
@@ -76,4 +77,37 @@ def test_upstream_errors_are_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "TricountAPI", client)
     status, body = call_service()
     assert status.startswith("502")
-    assert body == {"error": "tricount_upstream"}
+    assert body == {
+        "error": "tricount_upstream",
+        "stage": "authenticate",
+        "reason": "upstream",
+        "upstream_status": None,
+    }
+    assert "secret token" not in str(body)
+
+
+@pytest.mark.parametrize("stage", ["authenticate", "fetch_registry"])
+def test_upstream_timeout_is_identified(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    client = Mock()
+    method = "fetch_tricount_data" if stage == "fetch_registry" else stage
+    getattr(client.return_value, method).side_effect = requests.Timeout("private URL")
+    monkeypatch.setattr(service, "TricountAPI", client)
+    status, body = call_service()
+    assert status.startswith("502")
+    assert body["stage"] == stage
+    assert body["reason"] == "timeout"
+    assert "private URL" not in str(body)
+
+
+def test_upstream_http_status_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tricount_exporter.api import TricountResponseError
+
+    client = Mock()
+    client.return_value.fetch_tricount_data.side_effect = TricountResponseError(
+        "secret shared key", 403
+    )
+    monkeypatch.setattr(service, "TricountAPI", client)
+    _, body = call_service()
+    assert body["stage"] == "fetch_registry"
+    assert body["upstream_status"] == 403
+    assert "secret shared key" not in str(body)

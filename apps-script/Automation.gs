@@ -8,7 +8,7 @@ function runThreeCountExporter() {
 
 function withThreeCountLock_(source, callback) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(THREE_COUNT_CONFIG.MAX_RUNTIME_MS)) {
+  if (!lock.tryLock(10000)) {
     throw new Error('Could not acquire the ' + source + ' export lock.');
   }
   try {

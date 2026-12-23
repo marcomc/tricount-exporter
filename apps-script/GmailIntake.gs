@@ -2,49 +2,116 @@ const THREE_COUNT_PROCESSED_RECORD_LIMIT = 1000;
 const THREE_COUNT_PROCESSED_SHARD_MAX_BYTES = 8000;
 
 function runThreeCountExporter_() {
+  try {
+    return runThreeCountExportBatch_();
+  } catch (error) {
+    // Even setup, Gmail and persistence failures should attempt an alert.
+    try {
+      const raw = PropertiesService.getScriptProperties().getProperty(
+        THREE_COUNT_CONFIG.PROPERTY_KEYS.AUTOMATION_CONFIG_JSON
+      );
+      const config = raw ? JSON.parse(raw) : {};
+      sendThreeCountFailureNotification_([{
+        error: 'Export run failed: ' + String(error.message || error)
+      }], config);
+    } catch (notificationError) {
+      console.warn('Tricount fatal failure notification could not be sent.');
+    }
+    throw error;
+  }
+}
+
+function runThreeCountExportBatch_() {
+  const deadline = Date.now() + THREE_COUNT_CONFIG.MAX_RUNTIME_MS;
+  // Leave time for an in-flight Cloud Run request and checkpointing.
+  const workDeadline = deadline - 130000;
   assertThreeCountConfiguration_();
   const config = getThreeCountConfig_();
   const processed = getProcessedThreeCountRecords_();
   const processedLabel = getOrCreateThreeCountProcessedLabel_(config);
   const summary = {
     scannedMessages: 0, eligibleMessages: 0, discoveredUrls: 0,
-    shareAttempts: 0, shareLimitReached: false,
+    shareAttempts: 0, shareLimitReached: false, timeLimitReached: false,
     exported: [], skipped: [], errors: []
   };
   const cutoff = new Date(Date.now() - config.lookback_days * 24 * 60 * 60 * 1000);
   const pageSize = Math.min(100, config.max_messages_per_run);
   const seenThreadIds = {};
-  const attachmentBudget = { remaining: config.max_attachments_per_run };
+  const attachmentBudget = { remaining: config.max_attachments_per_run, deadline: deadline - 60000 };
   const shareBudget = { remaining: config.max_share_urls_per_run };
+  const pendingMessageIds = {};
+  const pendingThreads = [];
+  const queuedThreadIds = {};
+  // Pending work must survive changes to the query and lookback window.
+  Object.keys(processed).forEach(function (recordId) {
+    const saved = processed[recordId];
+    if (!saved || typeof saved !== 'object' || !saved.messageId) {
+      return;
+    }
+    pendingMessageIds[saved.messageId] = true;
+    if (Date.now() >= workDeadline) {
+      return;
+    }
+    try {
+      const message = GmailApp.getMessageById(saved.messageId);
+      if (!message) {
+        throw new Error('Pending Gmail message is unavailable.');
+      }
+      const thread = message.getThread();
+      if (!queuedThreadIds[thread.getId()]) {
+        queuedThreadIds[thread.getId()] = true;
+        pendingThreads.push(thread);
+      }
+    } catch (error) {
+      summary.errors.push({ recordId: recordId, error: 'Could not load pending Gmail message.' });
+    }
+  });
 
   while (summary.eligibleMessages < config.max_messages_per_run &&
-    shareBudget.remaining > 0 && !summary.shareLimitReached) {
-    const threads = findUnseenThreeCountThreads_(
-      config.gmail_query, pageSize, seenThreadIds
-    );
+    shareBudget.remaining > 0 && !summary.shareLimitReached && Date.now() < workDeadline) {
+    const threads = pendingThreads.length ? pendingThreads.splice(0, pageSize) :
+      findUnseenThreeCountThreads_(
+        config.gmail_query, pageSize, seenThreadIds, workDeadline
+      );
     if (!threads.length) {
       break;
     }
     for (let threadIndex = 0;
       threadIndex < threads.length &&
       summary.eligibleMessages < config.max_messages_per_run &&
-      shareBudget.remaining > 0 && !summary.shareLimitReached;
+      shareBudget.remaining > 0 && !summary.shareLimitReached && Date.now() < workDeadline;
       threadIndex += 1) {
       const thread = threads[threadIndex];
       seenThreadIds[thread.getId()] = true;
-      const messages = thread.getMessages();
+      const messages = thread.getMessages().slice().sort(function (left, right) {
+        return Number(Boolean(pendingMessageIds[right.getId()])) -
+          Number(Boolean(pendingMessageIds[left.getId()]));
+      });
       let shouldFinalizeThread = false;
       let threadHasFailure = false;
       let threadIncomplete = false;
       for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+        if (Date.now() >= workDeadline) {
+          summary.timeLimitReached = true;
+          threadIncomplete = true;
+          break;
+        }
         const message = messages[messageIndex];
         summary.scannedMessages += 1;
-        if (message.getDate() < cutoff ||
+        if ((message.getDate() < cutoff && !pendingMessageIds[message.getId()]) ||
           isThreeCountGeneratedNotification_(message.getSubject()) ||
           !isThreeCountInvitationSubject_(message.getSubject())) {
           continue;
         }
-        const shares = extractThreeCountShareUrls_(message.getPlainBody());
+        const shares = extractThreeCountShareUrls_(message.getPlainBody()).sort(
+          function (left, right) {
+            const prefix = message.getId() + ':';
+            const leftRecord = processed[getThreeCountProcessedRecordKey_(prefix + left.key)];
+            const rightRecord = processed[getThreeCountProcessedRecordKey_(prefix + right.key)];
+            return Number(Boolean(rightRecord && typeof rightRecord === 'object')) -
+              Number(Boolean(leftRecord && typeof leftRecord === 'object'));
+          }
+        );
         if (!shares.length) {
           continue;
         }
@@ -55,9 +122,48 @@ function runThreeCountExporter_() {
           const recordId = getThreeCountProcessedRecordKey_(
             message.getId() + ':' + share.key
           );
-          if (processed[recordId]) {
+          if (Date.now() >= workDeadline) {
+            summary.timeLimitReached = true;
+            threadIncomplete = true;
+            break;
+          }
+          const saved = processed[recordId];
+          if (typeof saved === 'string') {
             shouldFinalizeThread = true;
             summary.skipped.push({ messageId: message.getId(), keySuffix: shortThreeCountKey_(share.key) });
+            continue;
+          }
+          if (saved && typeof saved === 'object') {
+            if (saved.exported.attachmentPending) {
+              if (!attachmentBudget.remaining || Date.now() >= attachmentBudget.deadline) {
+                threadIncomplete = true;
+                break;
+              }
+              if (shareBudget.remaining <= 0) {
+                summary.shareLimitReached = true;
+                threadIncomplete = true;
+                break;
+              }
+              shareBudget.remaining -= 1;
+              summary.shareAttempts += 1;
+              try {
+                saved.exported = resumeThreeCountAttachments_(saved.exported, attachmentBudget, share.key);
+              } catch (error) {
+                threadHasFailure = true;
+                summary.errors.push({ recordId: recordId, error: String(error.message || error) });
+                continue;
+              }
+              saveProcessedThreeCountRecords_(processed);
+            }
+            if (saved.exported.attachmentPending) {
+              threadIncomplete = true;
+              break;
+            }
+            if (finishThreeCountExport_(saved, share, message, config, processed, recordId, summary)) {
+              shouldFinalizeThread = true;
+            } else {
+              threadHasFailure = true;
+            }
             continue;
           }
           if (shareBudget.remaining <= 0) {
@@ -65,32 +171,17 @@ function runThreeCountExporter_() {
             threadIncomplete = true;
             break;
           }
+          const shareKeyHash = getThreeCountProcessedRecordKey_(share.key);
+          if (hasPendingThreeCountReceipts_(processed, shareKeyHash)) {
+            // Another invitation owns the same Drive snapshot until its receipts finish.
+            threadIncomplete = true;
+            continue;
+          }
           shareBudget.remaining -= 1;
           summary.shareAttempts += 1;
+          let exported;
           try {
-            const exported = exportThreeCountShare_(
-              share, message, attachmentBudget
-            );
-            let notificationStatus;
-            try {
-              notificationStatus = sendThreeCountSuccessNotification_(
-                message, share, exported, config
-              );
-            } catch (notificationError) {
-              notificationStatus = 'not-sent:' + String(
-                notificationError.message || notificationError
-              );
-              console.warn(
-                'Tricount success notification failed: ' + notificationStatus
-              );
-            }
-            appendThreeCountImportLog_({
-              status: 'success', message: message, share: share, exported: exported,
-              notificationStatus: notificationStatus
-            });
-            processed[recordId] = new Date().toISOString();
-            shouldFinalizeThread = true;
-            summary.exported.push(exported);
+            exported = exportThreeCountShare_(share, message, attachmentBudget);
           } catch (error) {
             const errorMessage = String(error.message || error);
             try {
@@ -110,9 +201,30 @@ function runThreeCountExporter_() {
             summary.errors.push({
               recordId: recordId, keySuffix: shortThreeCountKey_(share.key), error: errorMessage
             });
+            continue;
+          }
+          // Persist the raw export and its remaining work before external side effects.
+          const savedExport = {
+            completedAt: new Date().toISOString(),
+            messageId: message.getId(),
+            shareKeyHash: shareKeyHash,
+            exported: exported,
+            notificationStatus: null
+          };
+          processed[recordId] = savedExport;
+          saveProcessedThreeCountRecords_(processed);
+          summary.exported.push(exported);
+          if (exported.attachmentPending) {
+            threadIncomplete = true;
+            break;
+          }
+          if (finishThreeCountExport_(savedExport, share, message, config, processed, recordId, summary)) {
+            shouldFinalizeThread = true;
+          } else {
+            threadHasFailure = true;
           }
         }
-        if (threadIncomplete) {
+        if (summary.shareLimitReached) {
           break;
         }
       }
@@ -132,7 +244,7 @@ function runThreeCountExporter_() {
       }
     }
   }
-  saveProcessedThreeCountRecords_(processed);
+  summary.timeLimitReached = summary.timeLimitReached || Date.now() >= workDeadline;
   try {
     summary.failureNotification = sendThreeCountFailureNotification_(summary.errors, config);
   } catch (notificationError) {
@@ -143,7 +255,7 @@ function runThreeCountExporter_() {
     event: 'three_count_export_complete', scannedMessages: summary.scannedMessages,
     eligibleMessages: summary.eligibleMessages,
     shareAttempts: summary.shareAttempts,
-    shareLimitReached: summary.shareLimitReached,
+    shareLimitReached: summary.shareLimitReached, timeLimitReached: summary.timeLimitReached,
     discoveredUrls: summary.discoveredUrls, exported: summary.exported.length,
     skipped: summary.skipped.length, errors: summary.errors.length,
     failureNotification: summary.failureNotification
@@ -151,9 +263,48 @@ function runThreeCountExporter_() {
   return summary;
 }
 
-function findUnseenThreeCountThreads_(query, pageSize, seenThreadIds) {
+function hasPendingThreeCountReceipts_(processed, shareKeyHash) {
+  return Object.keys(processed).some(function (recordId) {
+    const record = processed[recordId];
+    return record && typeof record === 'object' &&
+      record.shareKeyHash === shareKeyHash && record.exported.attachmentPending;
+  });
+}
+
+function finishThreeCountExport_(saved, share, message, config, processed, recordId, summary) {
+  if (saved.notificationStatus === null) {
+    // Record the attempt before sending so an interrupted run cannot send twice.
+    saved.notificationStatus = 'not-sent:interrupted';
+    saveProcessedThreeCountRecords_(processed);
+    try {
+      saved.notificationStatus = sendThreeCountSuccessNotification_(
+        message, share, saved.exported, config
+      );
+    } catch (error) {
+      saved.notificationStatus = 'not-sent:' + String(error.message || error);
+      console.warn('Tricount success notification failed.');
+    }
+    saveProcessedThreeCountRecords_(processed);
+  }
+  try {
+    appendThreeCountImportLog_({
+      status: 'success', message: message, share: share, exported: saved.exported,
+      notificationStatus: saved.notificationStatus
+    });
+  } catch (error) {
+    summary.errors.push({
+      recordId: recordId, error: 'Could not log completed export: ' + String(error.message || error)
+    });
+    return false;
+  }
+  processed[recordId] = saved.completedAt;
+  saveProcessedThreeCountRecords_(processed);
+  return true;
+}
+
+function findUnseenThreeCountThreads_(query, pageSize, seenThreadIds, deadline) {
   let offset = 0;
-  while (true) {
+  while (Date.now() < deadline) {
     const threads = GmailApp.search(query, offset, pageSize);
     if (!threads.length) {
       return [];
@@ -169,6 +320,7 @@ function findUnseenThreeCountThreads_(query, pageSize, seenThreadIds) {
     }
     offset += threads.length;
   }
+  return [];
 }
 
 function archiveThreeCountProcessedThread_(thread, config) {
@@ -300,9 +452,15 @@ function saveProcessedThreeCountRecords_(records) {
     normalized[recordKey] = records[recordId];
   });
   const kept = {};
-  Object.keys(normalized).sort(function (left, right) {
+  const pending = Object.keys(normalized).filter(function (key) {
+    return typeof normalized[key] === 'object';
+  });
+  const completed = Object.keys(normalized).filter(function (key) {
+    return typeof normalized[key] !== 'object';
+  }).sort(function (left, right) {
     return String(normalized[right]).localeCompare(String(normalized[left]));
-  }).slice(0, THREE_COUNT_PROCESSED_RECORD_LIMIT).forEach(function (recordId) {
+  }).slice(0, THREE_COUNT_PROCESSED_RECORD_LIMIT);
+  pending.concat(completed).forEach(function (recordId) {
     kept[recordId] = normalized[recordId];
   });
   const shardValues = shardThreeCountProcessedRecords_(kept);

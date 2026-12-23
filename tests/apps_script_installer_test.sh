@@ -39,6 +39,7 @@ create_fixture() {
   mkdir -p "${fixture}/scripts"
   cp "${PROJECT_ROOT}/scripts/install-google-apps-script.sh" "${fixture}/scripts/"
   cp "${PROJECT_ROOT}/scripts/validate-apps-script.js" "${fixture}/scripts/"
+  cp "${PROJECT_ROOT}/scripts/prepare-cloud-run-fallback.js" "${fixture}/scripts/"
   cp "${PROJECT_ROOT}/config.apps-script.example.json" "${fixture}/"
   cp -R "${PROJECT_ROOT}/apps-script" "${fixture}/"
   printf '%s\n' "${fixture}"
@@ -57,24 +58,24 @@ assert_invalid_config_stops_before_remote_changes() {
   }
 }
 
-fractional_fixture="$(create_fixture fractional-config)"
+fractional_fixture="$(set -e; create_fixture fractional-config)"
 jq '.run_interval_hours = 12.5' "${fractional_fixture}/config.apps-script.example.json" \
   >"${fractional_fixture}/config.apps-script.local.json"
 assert_invalid_config_stops_before_remote_changes "${fractional_fixture}"
 
-invalid_url_fixture="$(create_fixture invalid-folder-url)"
+invalid_url_fixture="$(set -e; create_fixture invalid-folder-url)"
 jq '.drive_output_folder_url = "https://example.test/not-a-drive-folder"' \
   "${invalid_url_fixture}/config.apps-script.example.json" \
   >"${invalid_url_fixture}/config.apps-script.local.json"
 assert_invalid_config_stops_before_remote_changes "${invalid_url_fixture}"
 
-invalid_share_limit_fixture="$(create_fixture invalid-share-limit)"
+invalid_share_limit_fixture="$(set -e; create_fixture invalid-share-limit)"
 jq '.max_share_urls_per_run = 501' \
   "${invalid_share_limit_fixture}/config.apps-script.example.json" \
   >"${invalid_share_limit_fixture}/config.apps-script.local.json"
 assert_invalid_config_stops_before_remote_changes "${invalid_share_limit_fixture}"
 
-legacy_config_fixture="$(create_fixture legacy-config)"
+legacy_config_fixture="$(set -e; create_fixture legacy-config)"
 jq 'del(.max_share_urls_per_run)' \
   "${legacy_config_fixture}/config.apps-script.example.json" \
   >"${legacy_config_fixture}/config.apps-script.local.json"
@@ -90,7 +91,7 @@ jq -e '.max_share_urls_per_run == 100' \
   exit 1
 }
 
-status_fixture="$(create_fixture status-state)"
+status_fixture="$(set -e; create_fixture status-state)"
 status_state_dir="${status_fixture}/.installer/tricount-exporter"
 mkdir -p "${status_state_dir}/clasp-owner-auth"
 printf '%s\n' '{"scriptId":"EXAMPLE_SCRIPT_ID"}' >"${status_state_dir}/.clasp.json"

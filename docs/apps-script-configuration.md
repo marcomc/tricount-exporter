@@ -104,7 +104,7 @@ Tricount-Exporter/
     transactions-example-trip.json
     tricount-info.json
     Attachments Example-trip/
-      receipt_1.jpg
+      receipt_<url-sha256>.jpg
 ```
 
 The export directory is title-based. If the same sanitized title belongs to a
@@ -113,3 +113,7 @@ records the source message ID and attachment failures without copying email
 contents. The CSV audit contains one row for every new successful export and
 every failed export attempt, with the Tricount URL, destination folder URL, and
 source Gmail message URL. Idempotent skips do not create duplicate rows.
+
+Receipt filenames use a SHA-256 digest of the attachment URL so changes in
+attachment order cannot replace a different receipt. Existing numbered files
+are preserved. A changed URL can produce an additional file for the same receipt.

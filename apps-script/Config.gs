@@ -1,3 +1,6 @@
+// The installer supplies this non-secret fallback in its private source copy.
+const THREE_COUNT_DEPLOYMENT_CLOUD_RUN_FALLBACK = null;
+
 const THREE_COUNT_CONFIG = Object.freeze({
   APP_VERSION: '1.0.0',
   DAILY_HANDLER: 'runDailyThreeCountExporter',
@@ -122,7 +125,7 @@ function getThreeCountCloudRunConfig_() {
     THREE_COUNT_CONFIG.PROPERTY_KEYS.CLOUD_RUN_CONFIG
   );
   if (!raw) {
-    throw new Error('CLOUD_RUN_CONFIG is not configured.');
+    return validateThreeCountCloudRunConfig_(THREE_COUNT_DEPLOYMENT_CLOUD_RUN_FALLBACK);
   }
   return validateThreeCountCloudRunConfig_(JSON.parse(raw));
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -10,10 +11,11 @@ from wsgiref.types import StartResponse, WSGIEnvironment
 
 import requests
 
-from .api import TricountAPI
+from .api import TricountAPI, TricountResponseError
 
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 MAX_BODY_BYTES = 1024
+LOGGER = logging.getLogger(__name__)
 
 
 def json_response(
@@ -56,11 +58,26 @@ def application(environ: WSGIEnvironment, start_response: StartResponse) -> Iter
     key = body["key"]
     if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
         return json_response(start_response, "400 Bad Request", {"error": "invalid_key"})
+    stage = "authenticate"
     try:
         client = TricountAPI()
         client.authenticate()
+        stage = "fetch_registry"
         registry = client.fetch_tricount_data(key)
-    except (requests.RequestException, RuntimeError, KeyError, ValueError, StopIteration):
-        # Upstream exceptions may contain a shared key or session details.
-        return json_response(start_response, "502 Bad Gateway", {"error": "tricount_upstream"})
+    except (
+        requests.RequestException,
+        RuntimeError,
+        KeyError,
+        ValueError,
+        StopIteration,
+        TypeError,
+    ) as error:
+        # Never log exception text, URLs, keys, or session credentials.
+        reason = "timeout" if isinstance(error, requests.Timeout) else "upstream"
+        status = error.status_code if isinstance(error, TricountResponseError) else None
+        diagnostic = {"stage": stage, "reason": reason, "upstream_status": status}
+        LOGGER.warning(json.dumps({"event": "tricount_upstream_failure", **diagnostic}))
+        return json_response(
+            start_response, "502 Bad Gateway", {"error": "tricount_upstream", **diagnostic}
+        )
     return json_response(start_response, "200 OK", registry)

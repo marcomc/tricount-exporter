@@ -278,6 +278,10 @@ prepare_source() {
   rm -rf "${SOURCE_DIR}"
   mkdir -p "${SOURCE_DIR}"
   cp -R "${APPS_SOURCE_DIR}/." "${SOURCE_DIR}/"
+  # Existing triggers execute HEAD as soon as it is pushed. Supply a validated
+  # fallback before that push, even if the later bootstrap fails.
+  node "${PROJECT_ROOT}/scripts/prepare-cloud-run-fallback.js" \
+    "${SOURCE_DIR}/Config.gs" "${PROJECT_ROOT}/config.cloud-run.local.json"
   if [[ -f "${CLASP_FILE}" ]]; then
     cp "${CLASP_FILE}" "${SOURCE_DIR}/.clasp.json"
   fi

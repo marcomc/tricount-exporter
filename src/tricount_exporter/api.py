@@ -13,6 +13,14 @@ import rsa
 TRICOUNT_USER_AGENT = "com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C"
 
 
+class TricountResponseError(RuntimeError):
+    """An upstream HTTP failure with a safe status code."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def check_tricount_response(response: requests.Response, operation: str) -> None:
     if response.ok:
         return
@@ -28,7 +36,7 @@ def check_tricount_response(response: requests.Response, operation: str) -> None
     except (ValueError, AttributeError):
         pass
     message = f"Tricount {operation} failed with HTTP {response.status_code}."
-    raise RuntimeError(f"{message} {detail}" if detail else message)
+    raise TricountResponseError(f"{message} {detail}" if detail else message, response.status_code)
 
 
 class TricountAPI:

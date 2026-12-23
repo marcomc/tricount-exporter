@@ -57,52 +57,55 @@ function findThreeCountFileByName_(folder, name) {
   return files.hasNext() ? files.next() : null;
 }
 
-function downloadThreeCountAttachments_(registry, exportFolder, attachmentBudget) {
-  if (!attachmentBudget ||
-    !Number.isInteger(attachmentBudget.remaining) ||
+function downloadThreeCountAttachments_(registry, exportFolder, attachmentBudget, pendingNames) {
+  if (!attachmentBudget || !Number.isInteger(attachmentBudget.remaining) ||
     attachmentBudget.remaining < 0) {
     throw new Error('Attachment download budget is invalid.');
   }
-  const downloads = collectThreeCountAttachmentDownloads_(registry);
+  let downloads = collectThreeCountAttachmentDownloads_(registry);
+  if (Array.isArray(pendingNames)) {
+    const wanted = new Set(pendingNames);
+    downloads = downloads.filter(function (download) { return wanted.has(download.name); });
+  }
   const result = { downloaded: 0, failures: [] };
   if (!downloads.length) {
     return result;
   }
-  const attemptedDownloads = Math.min(
-    downloads.length, attachmentBudget.remaining
-  );
-  if (!attemptedDownloads) {
-    result.failures.push({
-      name: '',
-      error: 'Attachment run limit reached; skipped ' +
-        downloads.length + ' attachment(s).'
-    });
-    return result;
-  }
-  const attachmentFolder = getOrCreateThreeCountChildFolder_(
-    exportFolder,
-    'Attachments ' + sanitizeThreeCountPathComponent_(String(registry.title || 'tricount'))
-  );
-  clearThreeCountFolder_(attachmentFolder);
-  downloads.slice(0, attemptedDownloads).forEach(function (download) {
+  const pending = [];
+  let attachmentFolder = null;
+  downloads.forEach(function (download) {
+    if (!attachmentBudget.remaining ||
+      (attachmentBudget.deadline && Date.now() >= attachmentBudget.deadline)) {
+      pending.push(download.name);
+      return;
+    }
     attachmentBudget.remaining -= 1;
     try {
+      if (!attachmentFolder) {
+        attachmentFolder = getOrCreateThreeCountChildFolder_(
+          exportFolder,
+          'Attachments ' + sanitizeThreeCountPathComponent_(String(registry.title || 'tricount'))
+        );
+      }
       const response = UrlFetchApp.fetch(download.url, { muteHttpExceptions: true });
       if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
         throw new Error('HTTP ' + response.getResponseCode());
       }
+      const previous = attachmentFolder.getFilesByName(download.name);
+      const oldFiles = [];
+      while (previous.hasNext()) {
+        oldFiles.push(previous.next());
+      }
       attachmentFolder.createFile(response.getBlob().setName(download.name));
+      oldFiles.forEach(function (file) { file.setTrashed(true); });
       result.downloaded += 1;
     } catch (error) {
+      // A failed receipt is recorded without invalidating the raw export.
       result.failures.push({ name: download.name, error: String(error.message || error) });
     }
   });
-  if (downloads.length > attemptedDownloads) {
-    result.failures.push({
-      name: '',
-      error: 'Attachment run limit reached; attempted ' +
-        attemptedDownloads + ' of ' + downloads.length + '.'
-    });
+  if (pending.length) {
+    result.pending = pending;
   }
   return result;
 }
@@ -110,17 +113,19 @@ function downloadThreeCountAttachments_(registry, exportFolder, attachmentBudget
 function collectThreeCountAttachmentDownloads_(registry) {
   const entries = Array.isArray(registry.all_registry_entry) ? registry.all_registry_entry : [];
   const downloads = [];
-  let index = 1;
+  const seen = new Set();
   entries.forEach(function (entry) {
     const transaction = entry && entry.RegistryEntry;
     const attachments = transaction && Array.isArray(transaction.attachment) ? transaction.attachment : [];
     attachments.forEach(function (attachment) {
       const url = attachment && attachment.urls && attachment.urls[0] && attachment.urls[0].url;
-      if (!url || typeof url !== 'string' || !url.startsWith('https://')) {
+      if (!url || typeof url !== 'string' || !url.startsWith('https://') || seen.has(url)) {
         return;
       }
-      downloads.push({ name: 'receipt_' + index + getThreeCountUrlExtension_(url), url: url });
-      index += 1;
+      seen.add(url);
+      // A URL-derived identity keeps reordered attachments from replacing one another.
+      const identity = getThreeCountProcessedRecordKey_(url);
+      downloads.push({ name: 'receipt_' + identity + getThreeCountUrlExtension_(url), url: url });
     });
   });
   return downloads;
@@ -129,13 +134,6 @@ function collectThreeCountAttachmentDownloads_(registry) {
 function getOrCreateThreeCountChildFolder_(parent, name) {
   const folders = parent.getFoldersByName(name);
   return folders.hasNext() ? folders.next() : parent.createFolder(name);
-}
-
-function clearThreeCountFolder_(folder) {
-  const files = folder.getFiles();
-  while (files.hasNext()) {
-    files.next().setTrashed(true);
-  }
 }
 
 function sanitizeThreeCountPathComponent_(value) {

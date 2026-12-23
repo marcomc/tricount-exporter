@@ -35,10 +35,57 @@ function exportThreeCountShare_(share, message, attachmentBudget) {
   writeThreeCountJsonFile_(exportFolder, 'tricount-info.json', metadata);
   return {
     title: title,
+    folderId: exportFolder.getId(),
     folderUrl: exportFolder.getUrl(),
     attachmentCount: attachmentResult.downloaded,
-    attachmentFailures: attachmentResult.failures.length
+    attachmentFailures: attachmentResult.failures.length,
+    attachmentPending: Boolean(attachmentResult.pending && attachmentResult.pending.length)
   };
+}
+
+function resumeThreeCountAttachments_(exported, attachmentBudget, key) {
+  const folder = DriveApp.getFolderById(exported.folderId);
+  const infoFile = findThreeCountFileByName_(folder, 'tricount-info.json');
+  const rawFile = findThreeCountFileByName_(
+    folder, 'transactions-' + sanitizeThreeCountFileComponent_(exported.title) + '.json'
+  );
+  if (!infoFile || !rawFile) {
+    throw new Error('The saved export is missing its metadata or registry.');
+  }
+  const metadata = JSON.parse(infoFile.getBlob().getDataAsString('UTF-8'));
+  if (metadata.tricount_key !== key) {
+    throw new Error('The saved export belongs to a different Tricount.');
+  }
+  const previous = metadata.attachment_result;
+  if (!previous || !Array.isArray(previous.failures)) {
+    throw new Error('The saved export has invalid receipt state.');
+  }
+  // The metadata may have been written before a prior checkpoint failed.
+  if (!Array.isArray(previous.pending)) {
+    return Object.assign({}, exported, {
+      attachmentCount: Number(previous.downloaded || 0),
+      attachmentFailures: previous.failures.length,
+      attachmentPending: false
+    });
+  }
+  const raw = JSON.parse(rawFile.getBlob().getDataAsString('UTF-8'));
+  const result = downloadThreeCountAttachments_(
+    getThreeCountRegistry_(raw), folder, attachmentBudget, previous.pending
+  );
+  const combined = {
+    downloaded: Number(previous.downloaded || 0) + result.downloaded,
+    failures: (previous.failures || []).concat(result.failures)
+  };
+  if (result.pending && result.pending.length) {
+    combined.pending = result.pending;
+  }
+  metadata.attachment_result = combined;
+  writeThreeCountJsonFile_(folder, 'tricount-info.json', metadata);
+  return Object.assign({}, exported, {
+    attachmentCount: combined.downloaded,
+    attachmentFailures: combined.failures.length,
+    attachmentPending: Boolean(combined.pending)
+  });
 }
 
 function fetchThreeCountRegistry_(key) {
@@ -65,8 +112,25 @@ function fetchThreeCountRegistry_(key) {
 function fetchThreeCountJson_(url, options, operation) {
   const response = UrlFetchApp.fetch(url, Object.assign({ muteHttpExceptions: true }, options));
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
+    let detail = '';
+    if (operation === 'fetch registry' && response.getResponseCode() === 502) {
+      try {
+        const diagnostic = JSON.parse(response.getContentText());
+        if (diagnostic.error === 'tricount_upstream' &&
+          ['authenticate', 'fetch_registry'].indexOf(diagnostic.stage) >= 0 &&
+          ['timeout', 'upstream'].indexOf(diagnostic.reason) >= 0) {
+          detail = ' ' + diagnostic.stage + ': ' + diagnostic.reason;
+          if (Number.isInteger(diagnostic.upstream_status) &&
+            diagnostic.upstream_status >= 100 && diagnostic.upstream_status <= 599) {
+            detail += ' (upstream HTTP ' + diagnostic.upstream_status + ')';
+          }
+        }
+      } catch (error) {
+        // An infrastructure error may not contain JSON.
+      }
+    }
     throw new Error('Tricount ' + operation + ' failed with HTTP ' +
-      response.getResponseCode() + '.');
+      response.getResponseCode() + '.' + detail);
   }
   try {
     return JSON.parse(response.getContentText());

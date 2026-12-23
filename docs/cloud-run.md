@@ -54,5 +54,9 @@ accepts requests from its network.
 Cloud Run requires IAM authentication. No service-account keys are created.
 The service accepts only a bounded JSON key at `POST /v1/registry`; it cannot
 forward arbitrary URLs. The deployment limits scaling to one instance.
+Upstream failures return HTTP 502 with a bounded diagnostic containing the
+operation, reason and optional upstream HTTP status. Logs contain the same
+fields and omit shared keys, tokens and exception text.
+
 Cloud Build, Artifact Registry, Cloud Run and logging can incur charges.
 Billing must be linked by an authorized operator before deployment.

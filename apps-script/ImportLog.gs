@@ -19,6 +19,17 @@ function appendThreeCountImportLog_(entry) {
   const file = ensureThreeCountImportLog_(root);
   const existing = file.getBlob().getDataAsString('UTF-8');
   const exported = entry.exported || {};
+  if (entry.status === 'success' && entry.message && entry.share) {
+    // A previous append may have succeeded before the state checkpoint failed.
+    const messageId = entry.message.getId();
+    const sourceUrl = entry.share.sourceUrl;
+    const rows = Utilities.parseCsv(existing);
+    if (rows.some(function (row) {
+      return row[1] === 'success' && row[3] === sourceUrl && row[6] === messageId;
+    })) {
+      return file;
+    }
+  }
   const row = [
     new Date().toISOString(),
     entry.status || '',

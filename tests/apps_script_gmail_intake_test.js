@@ -49,6 +49,11 @@ function createMessage({
 function createScenario({
   processed = {},
   exportError = null,
+  checkpointError = null,
+  auditFailureOnce = false,
+  failMessageOnce = '',
+  pendingAttachments = false,
+  expireAfterExport = false,
   notificationError = null,
   failingKey = '',
   messages = [createMessage()],
@@ -67,6 +72,9 @@ function createScenario({
     searchCalls: [],
     attachmentBudgets: [],
     attachmentRemainingBefore: [],
+    checkpoints: 0,
+    resumes: 0,
+    events: [],
   };
   const inbox = [];
   const scenarioThreadCount = threadMessages ? threadMessages.length : threadCount;
@@ -90,18 +98,30 @@ function createScenario({
         }
       },
     };
+    messagesForThread.forEach((message) => { message.getThread = () => thread; });
     inbox.push(thread);
   }
+  const allThreads = inbox.slice();
   const sandbox = vm.createContext({
     console: { log: () => {}, warn: () => {} },
     GmailApp: {
       search: (_query, offset, limit) => {
         effects.searchCalls.push({ offset, limit });
-        return inbox.slice(offset, offset + limit);
+        return effects.hideFromSearch ? [] : inbox.slice(offset, offset + limit);
       },
+      getMessageById: (id) => allThreads.flatMap((thread) => thread.getMessages())
+        .find((message) => message.getId() === id),
     },
     Utilities: createUtilities(),
   });
+  if (expireAfterExport) {
+    let now = Date.now();
+    sandbox.Date = class extends Date {
+      static now() { return now; }
+      static advance() { now += 280001; }
+    };
+  }
+  vm.runInContext(configSource, sandbox);
   vm.runInContext(gmailIntake, sandbox);
   const normalizedProcessed = {};
   Object.keys(processed).forEach((recordId) => {
@@ -118,13 +138,19 @@ function createScenario({
       max_share_urls_per_run: maxShares,
       archive_processed_threads: true,
     }),
-    getProcessedThreeCountRecords_: () => ({ ...normalizedProcessed }),
+    getProcessedThreeCountRecords_: () => ({ ...(effects.saved || normalizedProcessed) }),
     getOrCreateThreeCountProcessedLabel_: () => 'processed-label',
     shortThreeCountKey_: (key) => String(key).slice(-6),
     exportThreeCountShare_: (share, _message, attachmentBudget) => {
+      if (failMessageOnce && _message.getId() === failMessageOnce && !effects.messageFailed) {
+        effects.messageFailed = true;
+        throw new Error('temporary upstream failure');
+      }
       if (exportError && (!failingKey || share.key === failingKey)) {
         throw exportError;
       }
+      effects.events.push('export');
+      if (expireAfterExport) sandbox.Date.advance();
       effects.attachmentBudgets.push(attachmentBudget);
       effects.attachmentRemainingBefore.push(attachmentBudget.remaining);
       if (attachmentBudget.remaining > 0) {
@@ -135,9 +161,15 @@ function createScenario({
         folderUrl: 'https://drive.google.com/example',
         attachmentCount: 0,
         attachmentFailures: 0,
+        attachmentPending: pendingAttachments,
       };
     },
+    resumeThreeCountAttachments_: (exported) => {
+      effects.resumes += 1;
+      return { ...exported, attachmentPending: false, attachmentCount: 1 };
+    },
     sendThreeCountSuccessNotification_: () => {
+      effects.events.push('notification');
       effects.notifications += 1;
       if (notificationError) {
         throw notificationError;
@@ -145,8 +177,17 @@ function createScenario({
       return 'sent';
     },
     sendThreeCountFailureNotification_: (errors) => errors.length ? 'sent' : 'no-errors',
-    appendThreeCountImportLog_: (entry) => { effects.logs.push(entry); },
+    appendThreeCountImportLog_: (entry) => {
+      if (auditFailureOnce && !effects.auditFailed && entry.status === 'success') {
+        effects.auditFailed = true;
+        throw new Error('audit unavailable');
+      }
+      effects.logs.push(entry);
+    },
     saveProcessedThreeCountRecords_: (records) => {
+      effects.events.push('checkpoint');
+      effects.checkpoints += 1;
+      if (checkpointError) throw checkpointError;
       effects.saved = { ...records };
     },
   });
@@ -208,7 +249,7 @@ assert.equal(failed.effects.archived, 0);
 assert.equal(failed.effects.notifications, 0);
 assert.equal(failed.effects.logs.length, 1);
 assert.equal(failed.effects.logs[0].status, 'failed');
-assert.deepEqual(failed.effects.saved, {});
+assert.equal(failed.effects.saved, null);
 
 const partial = createScenario({
   messages: [createMessage({
@@ -510,3 +551,80 @@ assert.deepEqual(
 assert.ok(propertyStore.getMaximumTotalBytes() < 500000);
 
 console.log('Apps Script Gmail intake tests passed.');
+
+const timed = createScenario({
+  expireAfterExport: true,
+  messages: [createMessage({
+    body: 'https://tricount.com/FIRST_KEY https://tricount.com/SECOND_KEY'
+  })],
+});
+const timedResult = timed.run();
+assert.equal(timedResult.timeLimitReached, true);
+assert.equal(timedResult.exported.length, 1);
+assert.equal(timed.effects.archived, 0);
+assert.deepEqual(timed.effects.events, ['export', 'checkpoint', 'checkpoint', 'notification', 'checkpoint', 'checkpoint']);
+
+const checkpointFailure = createScenario({ checkpointError: new Error('storage unavailable') });
+assert.throws(() => checkpointFailure.run(), /storage unavailable/);
+assert.equal(checkpointFailure.effects.archived, 0);
+assert.equal(checkpointFailure.effects.notifications, 0);
+
+const fatalNotifications = [];
+const fatalSandbox = vm.createContext({
+  console: { warn: () => {} },
+  PropertiesService: { getScriptProperties: () => ({
+    getProperty: () => JSON.stringify({ notification_email: 'owner@example.test' })
+  }) },
+});
+vm.runInContext(configSource, fatalSandbox);
+vm.runInContext(gmailIntake, fatalSandbox);
+fatalSandbox.assertThreeCountConfiguration_ = () => { throw new Error('Gmail unavailable'); };
+fatalSandbox.sendThreeCountFailureNotification_ = (errors, config) => {
+  fatalNotifications.push({ errors, config });
+  throw new Error('mail unavailable');
+};
+assert.throws(() => fatalSandbox.runThreeCountExporter_(), /Gmail unavailable/);
+assert.equal(fatalNotifications.length, 1);
+assert.match(fatalNotifications[0].errors[0].error, /Gmail unavailable/);
+
+const auditRecovery = createScenario({ auditFailureOnce: true });
+assert.equal(auditRecovery.run().errors.length, 1);
+assert.equal(auditRecovery.effects.archived, 0);
+assert.equal(auditRecovery.run().errors.length, 0);
+assert.equal(auditRecovery.effects.archived, 1);
+assert.equal(auditRecovery.effects.notifications, 1);
+assert.equal(auditRecovery.effects.logs.length, 1);
+
+const receiptRecovery = createScenario({ pendingAttachments: true });
+assert.equal(receiptRecovery.run().exported.length, 1);
+assert.equal(receiptRecovery.effects.archived, 0);
+assert.equal(receiptRecovery.effects.notifications, 0);
+receiptRecovery.effects.hideFromSearch = true;
+assert.equal(receiptRecovery.run().errors.length, 0);
+assert.equal(receiptRecovery.effects.resumes, 1);
+assert.equal(receiptRecovery.effects.archived, 1);
+assert.equal(receiptRecovery.effects.notifications, 1);
+
+const sameKey = createScenario({
+  pendingAttachments: true,
+  threadMessages: [
+    [createMessage({ id: 'MESSAGE_A' })],
+    [createMessage({ id: 'MESSAGE_B' })],
+  ],
+});
+assert.equal(sameKey.run().exported.length, 1);
+assert.equal(sameKey.effects.archived, 0);
+assert.equal(sameKey.effects.events.filter((event) => event === 'export').length, 1);
+assert.equal(sameKey.run().errors.length, 0);
+assert.equal(sameKey.effects.resumes, 1);
+
+const orderedRecovery = createScenario({
+  failMessageOnce: 'FIRST',
+  pendingAttachments: true,
+  messages: [createMessage({ id: 'FIRST' }), createMessage({ id: 'SECOND' })],
+});
+assert.equal(orderedRecovery.run().errors.length, 1);
+assert.equal(orderedRecovery.run().errors.length, 0);
+assert.equal(orderedRecovery.effects.resumes, 1);
+assert.equal(orderedRecovery.run().errors.length, 0);
+assert.equal(orderedRecovery.effects.archived, 1);

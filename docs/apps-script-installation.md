@@ -25,7 +25,11 @@ flowchart LR
 The installer creates a standalone Apps Script project named
 `Tricount-Exporter`, a private Drive root of the same name, Script Properties,
 and one 12-hour installable trigger. It stores the Cloud Run URL and caller
-service account in Script Properties.
+service account in Script Properties. Before pushing source, the installer also
+embeds those two non-secret values in its private source copy. Existing triggers
+can therefore use Cloud Run if an upgrade reaches the source push but bootstrap
+fails. Rerun the installer to complete configuration and trigger reconciliation.
+The checked-in source contains no deployment values.
 
 ## Prerequisites
 
