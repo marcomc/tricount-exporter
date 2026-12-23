@@ -144,6 +144,7 @@ function createScenario({
       }
       return 'sent';
     },
+    sendThreeCountFailureNotification_: (errors) => errors.length ? 'sent' : 'no-errors',
     appendThreeCountImportLog_: (entry) => { effects.logs.push(entry); },
     saveProcessedThreeCountRecords_: (records) => {
       effects.saved = { ...records };
@@ -201,6 +202,7 @@ const failed = createScenario({
 });
 const failedSummary = failed.run();
 assert.equal(failedSummary.errors.length, 1);
+assert.equal(failedSummary.failureNotification, 'sent');
 assert.equal(failed.effects.labels, 0);
 assert.equal(failed.effects.archived, 0);
 assert.equal(failed.effects.notifications, 0);
@@ -325,6 +327,15 @@ const legacyGeneratedNotification = createScenario({
 const legacyGeneratedNotificationSummary = legacyGeneratedNotification.run();
 assert.equal(legacyGeneratedNotificationSummary.eligibleMessages, 0);
 assert.equal(legacyGeneratedNotificationSummary.exported.length, 0);
+
+const failedNotification = createScenario({
+  messages: [createMessage({
+    id: 'FAILURE_NOTIFICATION',
+    subject: '[Tricount-Exporter] Export failed',
+    body: 'https://tricount.com/EXAMPLE_SHARE_KEY',
+  })],
+});
+assert.equal(failedNotification.run().eligibleMessages, 0);
 
 const sharedAttachmentBudget = createScenario({
   maxAttachments: 1,

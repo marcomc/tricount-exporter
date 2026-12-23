@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.0] - 2026-12-23 - Shared client and Cloud Run integration
+
+### Added
+
+- Add a private Cloud Run registry endpoint using the same read-only Python
+  client as the CLI, with a deployment script and IAM-based invocation.
+- Send a summary of failed Apps Script exports to the configured notification
+  recipient and suppress repeated identical alerts until the failure set changes
+  or clears.
+- Include sanitized API error descriptions in local CLI failures.
+
+### Changed
+
+- Route Apps Script registry requests through Cloud Run. Installation now
+  requires a deployed service and authorization for the IAM Credentials scope.
+- Update the Tricount client identification and generate unique request IDs.
+
 ## [0.3.1] - 2026-09-08 - Apps Script exporter improvements
 
 - Add safety guidelines for the Apps Script exporter and enhance transaction handling to the AGENTS.md file.

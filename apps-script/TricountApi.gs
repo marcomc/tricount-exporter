@@ -42,49 +42,43 @@ function exportThreeCountShare_(share, message, attachmentBudget) {
 }
 
 function fetchThreeCountRegistry_(key) {
-  const appInstallationId = Utilities.getUuid();
-  const headers = {
-    'User-Agent': 'com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C',
-    'app-id': appInstallationId,
-    'X-Bunq-Client-Request-Id': Utilities.getUuid()
-  };
-  const sessionResponse = fetchThreeCountJson_(
-    THREE_COUNT_CONFIG.API_BASE_URL + '/v1/session-registry-installation',
-    {
-      method: 'post', contentType: 'application/json', headers: headers,
-      payload: JSON.stringify({
-        app_installation_uuid: appInstallationId,
-        client_public_key: getThreeCountPublicKey_(),
-        device_description: 'Tricount-Exporter Apps Script'
-      })
-    },
-    'authenticate'
-  );
-  const responseItems = Array.isArray(sessionResponse.Response) ? sessionResponse.Response : [];
-  const tokenItem = responseItems.find(function (item) { return item && item.Token && item.Token.token; });
-  const userItem = responseItems.find(function (item) { return item && item.UserPerson && item.UserPerson.id; });
-  if (!tokenItem || !userItem) {
-    throw new Error('The Tricount session response did not contain a token and user ID.');
+  const config = getThreeCountCloudRunConfig_();
+  const tokenUrl = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' +
+    encodeURIComponent(config.callerServiceAccount) + ':generateIdToken';
+  const tokenResponse = fetchThreeCountJson_(tokenUrl, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    payload: JSON.stringify({ audience: config.url, includeEmail: true })
+  }, 'obtain Cloud Run identity');
+  if (!tokenResponse.token) {
+    throw new Error('IAM Credentials did not return an identity token.');
   }
-  headers['X-Bunq-Client-Authentication'] = tokenItem.Token.token;
-  return fetchThreeCountJson_(
-    THREE_COUNT_CONFIG.API_BASE_URL + '/v1/user/' + encodeURIComponent(userItem.UserPerson.id) +
-      '/registry?public_identifier_token=' + encodeURIComponent(key),
-    { method: 'get', headers: headers },
-    'fetch registry'
-  );
+  return fetchThreeCountJson_(config.url + '/v1/registry', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + tokenResponse.token },
+    payload: JSON.stringify({ key: key })
+  }, 'fetch registry');
 }
 
 function fetchThreeCountJson_(url, options, operation) {
   const response = UrlFetchApp.fetch(url, Object.assign({ muteHttpExceptions: true }, options));
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
-    throw new Error('Tricount ' + operation + ' failed with HTTP ' + response.getResponseCode() + '.');
+    throw new Error('Tricount ' + operation + ' failed with HTTP ' +
+      response.getResponseCode() + '.');
   }
   try {
     return JSON.parse(response.getContentText());
   } catch (error) {
     throw new Error('Tricount ' + operation + ' returned invalid JSON.');
   }
+}
+
+function sanitizeThreeCountApiError_(value) {
+  return String(value).replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/https?:\/\/\S+/gi, '[redacted URL]')
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, '[redacted]').trim().slice(0, 240);
 }
 
 function getThreeCountRegistry_(rawData) {

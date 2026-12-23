@@ -1,5 +1,9 @@
 # Google Apps Script intake feasibility
 
+This feasibility assessment predates version 1.0. The current design routes
+registry reads through the private [Cloud Run service](cloud-run.md) because
+the managed URL Fetch transport rewrites the user agent.
+
 ## Table of Contents
 
 - [Decision](#decision)

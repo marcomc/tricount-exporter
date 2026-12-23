@@ -8,7 +8,6 @@ import re
 import shutil
 import sys
 import tomllib
-import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -18,10 +17,10 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import openpyxl
 import requests
-import rsa
 from tqdm import tqdm
 
 from . import __version__
+from .api import TricountAPI
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "tricount-exporter" / "config.toml"
 INFO_FILE_NAME = "tricount-info.json"
@@ -221,50 +220,6 @@ class ExportPlan:
 class ExportBatchResult:
     export_dirs: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-
-
-class TricountAPI:
-    def __init__(self) -> None:
-        self.base_url = "https://api.tricount.bunq.com"
-        self.app_installation_id = str(uuid.uuid4())
-        self.public_key, self.private_key = rsa.newkeys(2048)
-        self.rsa_public_key_pem = self.public_key.save_pkcs1(format="PEM").decode()
-        self.headers = {
-            "User-Agent": "com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C",
-            "app-id": self.app_installation_id,
-            "X-Bunq-Client-Request-Id": "049bfcdf-6ae4-4cee-af7b-45da31ea85d0",
-        }
-        self.auth_token: str | None = None
-        self.user_id: int | None = None
-
-    def authenticate(self) -> None:
-        auth_url = f"{self.base_url}/v1/session-registry-installation"
-        auth_payload = {
-            "app_installation_uuid": self.app_installation_id,
-            "client_public_key": self.rsa_public_key_pem,
-            "device_description": "Android",
-        }
-        response = requests.post(auth_url, json=auth_payload, headers=self.headers, timeout=30)
-        response.raise_for_status()
-        auth_data = response.json()
-
-        response_items = auth_data["Response"]
-        self.auth_token = next(item["Token"]["token"] for item in response_items if "Token" in item)
-        self.user_id = next(
-            item["UserPerson"]["id"] for item in response_items if "UserPerson" in item
-        )
-        self.headers["X-Bunq-Client-Authentication"] = self.auth_token
-
-    def fetch_tricount_data(self, tricount_key: str) -> dict[str, Any]:
-        if self.user_id is None:
-            raise RuntimeError("authenticate() must be called before fetch_tricount_data()")
-        tricount_url = (
-            f"{self.base_url}/v1/user/{self.user_id}/registry"
-            f"?public_identifier_token={tricount_key}"
-        )
-        response = requests.get(tricount_url, headers=self.headers, timeout=30)
-        response.raise_for_status()
-        return cast(dict[str, Any], response.json())
 
 
 class TricountHandler:

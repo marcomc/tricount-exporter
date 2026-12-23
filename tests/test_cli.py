@@ -10,7 +10,7 @@ import openpyxl
 import pytest
 import requests
 
-from tricount_exporter import cli
+from tricount_exporter import api, cli
 
 
 class FakeAPI:
@@ -65,7 +65,22 @@ def test_main_version_prints_cli_version(capsys) -> None:
 def test_package_and_project_versions_are_synchronized() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
 
-    assert project["project"]["version"] == cli.__version__ == "0.3.1"
+    assert project["project"]["version"] == cli.__version__ == "1.0.0"
+
+
+def test_api_error_reports_sanitized_provider_description() -> None:
+    response = requests.Response()
+    response.status_code = 422
+    response._content = json.dumps(
+        {"Error": [{"error_description": "Update required https://example.test/private"}]}
+    ).encode()
+
+    with pytest.raises(RuntimeError, match=r"HTTP 422\. Update required \[redacted URL\]"):
+        api.check_tricount_response(response, "authenticate")
+
+    response._content = b"not JSON"
+    with pytest.raises(RuntimeError, match=r"HTTP 422\.$"):
+        api.check_tricount_response(response, "authenticate")
 
 
 def test_cli_exports_csv_attachments_and_metadata(

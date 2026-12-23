@@ -5,6 +5,8 @@
 - [Trigger behavior](#trigger-behavior)
 - [Manual run](#manual-run)
 - [Export audit log](#export-audit-log)
+- [Success notifications](#success-notifications)
+- [Failure notifications](#failure-notifications)
 - [Failures and retries](#failures-and-retries)
 - [Security boundary](#security-boundary)
 
@@ -56,8 +58,20 @@ Tricount title, output-folder URL, source Tricount URL, source Gmail URL, and
 attachment counts. Notification delivery is audit metadata: a mail failure does
 not undo an otherwise successful export.
 
+## Failure notifications
+
+When `notification_email` is configured, the script sends a summary of export
+and thread finalization errors. Identical failure sets are suppressed after a
+successful send. A healthy run clears the stored fingerprint. A failed send
+is retried on the next run. Notification delivery failures are logged in the
+execution log and do not mark failed exports as processed.
+
 ## Failures and retries
 
+- Apps Script obtains a short-lived Cloud Run identity token through IAM
+  Credentials. Check the owner consent and service-account permissions if
+  identity generation fails. Check the Cloud Run revision and upstream client
+  if the registry endpoint returns HTTP 502.
 - A Tricount API failure leaves the pair unprocessed, so a later run retries it.
 - A receipt failure is written into `tricount-info.json`; the raw JSON remains
   available and the invitation is treated as exported.
@@ -78,6 +92,6 @@ body, trusts no URL outside the exact Tricount domain boundary, and writes only
 to its dedicated Drive root. Public share URLs grant data access; keep the Drive
 folder private and revoke a share link in Tricount if it was sent in error.
 
-The manifest requests only the Gmail, Drive, outbound-request, mail-send, and
-trigger-management scopes used by the automation. It does not request the
-Google Cloud Platform scope.
+The manifest requests the Gmail, Drive, outbound-request, mail-send,
+trigger-management, and IAM scopes used by the automation. IAM access is
+limited to minting identity tokens for the dedicated caller service account.

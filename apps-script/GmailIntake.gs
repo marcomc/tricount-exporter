@@ -99,6 +99,7 @@ function runThreeCountExporter_() {
               });
             } catch (logError) {
               summary.errors.push({
+                recordId: recordId,
                 keySuffix: shortThreeCountKey_(share.key),
                 error: errorMessage + ' Audit log failure: ' + String(logError.message || logError)
               });
@@ -106,7 +107,9 @@ function runThreeCountExporter_() {
               continue;
             }
             threadHasFailure = true;
-            summary.errors.push({ keySuffix: shortThreeCountKey_(share.key), error: errorMessage });
+            summary.errors.push({
+              recordId: recordId, keySuffix: shortThreeCountKey_(share.key), error: errorMessage
+            });
           }
         }
         if (threadIncomplete) {
@@ -130,13 +133,20 @@ function runThreeCountExporter_() {
     }
   }
   saveProcessedThreeCountRecords_(processed);
+  try {
+    summary.failureNotification = sendThreeCountFailureNotification_(summary.errors, config);
+  } catch (notificationError) {
+    summary.failureNotification = 'not-sent';
+    console.warn('Tricount failure notification state could not be updated.');
+  }
   console.log(JSON.stringify({
     event: 'three_count_export_complete', scannedMessages: summary.scannedMessages,
     eligibleMessages: summary.eligibleMessages,
     shareAttempts: summary.shareAttempts,
     shareLimitReached: summary.shareLimitReached,
     discoveredUrls: summary.discoveredUrls, exported: summary.exported.length,
-    skipped: summary.skipped.length, errors: summary.errors.length
+    skipped: summary.skipped.length, errors: summary.errors.length,
+    failureNotification: summary.failureNotification
   }));
   return summary;
 }
@@ -186,7 +196,7 @@ function isThreeCountInvitationSubject_(subject) {
 }
 
 function isThreeCountGeneratedNotification_(subject) {
-  return /^\[tricount-exporter\]\s+(?:exported|imported):/i.test(
+  return /^\[tricount-exporter\]\s+(?:(?:exported|imported):|export failed\b)/i.test(
     String(subject || '').trim()
   );
 }

@@ -212,31 +212,40 @@ clasp() {
 }
 
 ensure_owner_authorization() {
-  local authorization authorization_status client_file
+  local authorization authorization_status client_file require_iam
+  require_iam="${1:-false}"
   if [[ -f "${AUTH_FILE}" ]]; then
     set +e
-    authorization="$(clasp --json show-authorized-user 2>/dev/null)"
+    authorization="$(set -e; clasp --json show-authorized-user 2>/dev/null)"
     authorization_status=$?
     set -e
     if [[ "${authorization_status}" -eq 0 ]] && jq -e \
       '.loggedIn == true and (.email | type == "string" and length > 0)' \
       <<<"${authorization}" >/dev/null; then
-      info 'Reusing private owner authorization.'
-      return
+      if [[ "${require_iam}" != 'true' || -f "${AUTH_DIR}/iam-scope-authorized" ]]; then
+        info 'Reusing private owner authorization.'
+        return
+      fi
+      info 'Renewing owner authorization for the IAM scope before pushing source.'
+    else
+      rm -rf "${AUTH_DIR}"
     fi
-    rm -rf "${AUTH_DIR}"
   fi
-  client_file="$(resolve_oauth_client)"
+  client_file="$(set -e; resolve_oauth_client)"
   mkdir -p "${AUTH_DIR}"
   chmod 700 "${AUTH_DIR}"
   (
     cd "${SOURCE_DIR}"
-    clasp login --creds "${client_file}" --use-project-scopes --include-clasp-scopes
+    clasp login --creds "${client_file}" --use-project-scopes --extra-scopes \
+      'https://www.googleapis.com/auth/script.projects,https://www.googleapis.com/auth/script.deployments,https://www.googleapis.com/auth/userinfo.email'
   )
   chmod 600 "${AUTH_FILE}"
-  authorization="$(clasp --json show-authorized-user)"
+  authorization="$(set -e; clasp --json show-authorized-user)"
   jq -e '.loggedIn == true and (.email | type == "string" and length > 0)' \
     <<<"${authorization}" >/dev/null || die 'Private owner authorization did not complete.'
+  if [[ "${require_iam}" == 'true' ]]; then
+    touch "${AUTH_DIR}/iam-scope-authorized"
+  fi
 }
 
 require_owner_authorization() {
@@ -244,7 +253,7 @@ require_owner_authorization() {
   [[ -f "${AUTH_FILE}" ]] || die \
     'Private owner authorization is missing. Run make apps-script-install to authorize again.'
   set +e
-  authorization="$(clasp --json show-authorized-user 2>/dev/null)"
+  authorization="$(set -e; clasp --json show-authorized-user 2>/dev/null)"
   authorization_status=$?
   set -e
   if [[ "${authorization_status}" -ne 0 ]] || ! jq -e \
@@ -258,7 +267,6 @@ install_check() {
   require_command jq
   require_command node
   require_command npx
-  require_command openssl
   "${CLASP[@]}" --version >/dev/null
   node "${PROJECT_ROOT}/scripts/validate-apps-script.js"
   info 'Local prerequisites and Apps Script source are valid.'
@@ -305,12 +313,14 @@ ensure_api_deployment() {
   set +e
   if [[ -n "${deployment_id}" ]]; then
     deployment_output="$(
+      set -e
       cd "${SOURCE_DIR}"
       clasp --json deploy --deploymentId="${deployment_id}" \
         --description='Tricount-Exporter automation'
     )"
   else
     deployment_output="$(
+      set -e
       cd "${SOURCE_DIR}"
       clasp --json deploy --description='Tricount-Exporter automation'
     )"
@@ -327,36 +337,25 @@ ensure_api_deployment() {
   fi
 }
 
-generate_public_key() {
-  local public_key="$1"
-  local private_key
-  private_key="$(mktemp "${STATE_DIR}/rsa-private.XXXXXX")"
-  chmod 600 "${private_key}"
-  if ! openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${private_key}" >/dev/null 2>&1; then
-    rm -f "${private_key}"
-    return 1
-  fi
-  if ! openssl rsa -pubout -in "${private_key}" -out "${public_key}" >/dev/null 2>&1; then
-    rm -f "${private_key}" "${public_key}"
-    return 1
-  fi
-  rm -f "${private_key}"
+validate_cloud_run_config() {
+  [[ -f "${PROJECT_ROOT}/config.cloud-run.local.json" ]] || die \
+    'Deploy Cloud Run and create config.cloud-run.local.json before installing Apps Script.'
+  jq -e '(.url | type == "string" and test("^https://[a-z0-9][a-z0-9.-]*\\.run\\.app$")) and
+    (.callerServiceAccount | type == "string" and
+      test("^[a-z][a-z0-9-]*@[a-z][a-z0-9-]*\\.iam\\.gserviceaccount\\.com$"))' \
+    "${PROJECT_ROOT}/config.cloud-run.local.json" >/dev/null || die 'Invalid Cloud Run configuration.'
 }
 
 bootstrap_script() {
-  local bootstrap_status config_json options output parameters public_key public_key_file root_folder_id
-  public_key_file="$(mktemp "${STATE_DIR}/rsa-public.XXXXXX")"
-  chmod 600 "${public_key_file}"
-  generate_public_key "${public_key_file}"
-  public_key="$(<"${public_key_file}")"
-  rm -f "${public_key_file}"
+  local bootstrap_status config_json options output parameters root_folder_id cloud_run
   config_json="$(jq -ce . "${CONFIG_FILE}")"
-  options="$(jq -cn --arg publicKeyPem "${public_key}" --argjson config "${config_json}" \
-    '{publicKeyPem:$publicKeyPem,config:$config}')"
-  unset public_key
+  cloud_run="$(jq -ce . "${PROJECT_ROOT}/config.cloud-run.local.json")"
+  options="$(jq -cn --argjson cloudRun "${cloud_run}" --argjson config "${config_json}" \
+    '{cloudRun:$cloudRun,config:$config}')"
   parameters="$(jq -cn --argjson options "${options}" '[ $options ]')"
   set +e
   output="$(
+    set -e
     cd "${SOURCE_DIR}"
     clasp --json run bootstrapThreeCountExporterInstallation --params "${parameters}"
   )"
@@ -418,9 +417,10 @@ main() {
   esac
   ensure_state_dir
   ensure_config
+  validate_cloud_run_config
   install_check
   prepare_source
-  ensure_owner_authorization
+  ensure_owner_authorization true
   ensure_script_project
   push_source
   ensure_api_deployment

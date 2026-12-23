@@ -36,8 +36,8 @@ assert.equal(installerConfig.send_success_notification, true);
 assert.match(gmailIntake, /host !== 'tricount\.com' && !host\.endsWith\('\.tricount\.com'\)/);
 assert.doesNotMatch(gmailIntake, /endsWith\('tricount\.com'\)\) \{/);
 assert.match(gmailIntake, /message\.getPlainBody\(\)/);
-assert.match(api, /session-registry-installation/);
-assert.match(api, /public_identifier_token/);
+assert.match(api, /generateIdToken/);
+assert.match(api, /\/v1\/registry/);
 assert.match(drive, /folder\.createFile\(name, content, 'application\/json'\)/);
 assert.match(importLog, /tricount-exporter-import-log\.csv/);
 assert.match(importLog, /gmail_message_url/);
@@ -61,6 +61,7 @@ assert.doesNotMatch(notifications, /Session\.getEffectiveUser/);
 assert.deepEqual(manifest.executionApi, { access: 'MYSELF' });
 assert.ok(manifest.oauthScopes.includes('https://mail.google.com/'));
 assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive'));
+assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/iam'));
 assert.ok(!manifest.oauthScopes.includes('https://www.googleapis.com/auth/cloud-platform'));
 assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/script.send_mail'));
 
@@ -339,5 +340,80 @@ assert.throws(
   () => installerSandbox.extractThreeCountDriveFolderId_('https://example.com/folder'),
   /Google Drive folder URL/
 );
+
+const properties = new Map();
+const failureMessages = [];
+let mailFails = false;
+const failureSandbox = vm.createContext({
+  PropertiesService: {
+    getScriptProperties: () => ({
+      getProperty: (key) => properties.get(key),
+      setProperty: (key, value) => properties.set(key, value),
+      deleteProperty: (key) => properties.delete(key),
+    }),
+  },
+  MailApp: { sendEmail: (message) => {
+    if (mailFails) throw new Error('mail unavailable');
+    failureMessages.push(message);
+  } },
+  console: { warn: () => {} },
+  getThreeCountProcessedRecordKey_: (value) => require('node:crypto')
+    .createHash('sha256').update(value).digest('hex'),
+});
+vm.runInContext(configSource, failureSandbox);
+vm.runInContext(api, failureSandbox);
+vm.runInContext(notifications, failureSandbox);
+const failure = [{ recordId: 'example', error: 'HTTP 422 https://example.test/private' }];
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, {}), 'not-sent:no-recipient');
+const recipientConfig = { notification_email: 'owner@example.test' };
+mailFails = true;
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'not-sent');
+assert.equal(properties.size, 0);
+mailFails = false;
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'sent');
+assert.doesNotMatch(failureMessages[0].body, /https:\/\//);
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'already-sent');
+assert.equal(failureSandbox.sendThreeCountFailureNotification_([], recipientConfig), 'no-errors');
+assert.equal(failureSandbox.sendThreeCountFailureNotification_(failure, recipientConfig), 'sent');
+
+let requests = [];
+failureSandbox.UrlFetchApp = { fetch: (url, options) => {
+  requests.push({ url, options });
+  return {
+    getResponseCode: () => 422,
+    getContentText: () => JSON.stringify({
+      Error: [{ error_description: 'Update required https://example.test/private' }],
+    }),
+  };
+} };
+failureSandbox.getThreeCountCloudRunConfig_ = () => ({
+  url: 'https://example.run.app',
+  callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+});
+failureSandbox.ScriptApp = { getOAuthToken: () => 'example-access-token' };
+assert.throws(() => failureSandbox.fetchThreeCountRegistry_('example-key'),
+  /obtain Cloud Run identity failed with HTTP 422/);
+assert.match(requests[0].url, /^https:\/\/iamcredentials\.googleapis\.com\//);
+assert.equal(requests[0].options.headers.Authorization, 'Bearer example-access-token');
+requests = [];
+failureSandbox.UrlFetchApp.fetch = (url, options) => {
+  requests.push({ url, options });
+  return {
+    getResponseCode: () => 200,
+    getContentText: () => JSON.stringify(url.includes('generateIdToken') ?
+      { token: 'example-id-token' } : { Response: [{ Registry: { title: 'Example' } }] })
+  };
+};
+const registry = failureSandbox.fetchThreeCountRegistry_('example-key');
+assert.equal(registry.Response[0].Registry.title, 'Example');
+assert.equal(requests[1].url, 'https://example.run.app/v1/registry');
+assert.equal(requests[1].options.headers.Authorization, 'Bearer example-id-token');
+assert.equal(JSON.parse(requests[1].options.payload).key, 'example-key');
+assert.throws(() => configSandbox.validateThreeCountCloudRunConfig_({
+  url: 'https://example.run.app.evil.test', callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+}), /Cloud Run URL/);
+assert.equal(configSandbox.validateThreeCountCloudRunConfig_({
+  url: 'https://example.run.app', callerServiceAccount: 'caller@example.iam.gserviceaccount.com'
+}).url, 'https://example.run.app');
 
 console.log('Apps Script contract tests passed.');

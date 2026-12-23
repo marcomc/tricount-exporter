@@ -6,7 +6,7 @@ function bootstrapThreeCountExporterInstallation(options) {
   properties.setProperties({
     AUTOMATION_CONFIG_JSON: JSON.stringify(validated.config),
     DRIVE_ROOT_FOLDER_ID: root.getId(),
-    TRICOUNT_PUBLIC_KEY_PEM: validated.publicKeyPem,
+    CLOUD_RUN_CONFIG: JSON.stringify(validated.cloudRun),
     INSTALLER_COMPLETED_AT: new Date().toISOString()
   }, false);
   ensureThreeCountImportLog_(root);
@@ -39,11 +39,8 @@ function validateThreeCountInstallerOptions_(options) {
   }
   const config = options.config;
   validateThreeCountConfig_(config);
-  const publicKeyPem = String(options.publicKeyPem || '').trim();
-  if (publicKeyPem.indexOf('BEGIN PUBLIC KEY') < 0 || publicKeyPem.length < 200) {
-    throw new Error('A valid 2048-bit public PEM is required.');
-  }
-  return { config: config, publicKeyPem: publicKeyPem };
+  const cloudRun = validateThreeCountCloudRunConfig_(options.cloudRun);
+  return { config: config, cloudRun: cloudRun };
 }
 
 function resolveThreeCountRootFolder_(config) {
